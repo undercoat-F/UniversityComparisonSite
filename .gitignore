@@ -20,6 +20,7 @@ __pycache__/
 .idea/
 *.swp
 *.swo
+*.VSCodeCounter
 
 # 出力・ログ
 log/

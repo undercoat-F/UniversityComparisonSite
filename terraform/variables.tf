@@ -55,6 +55,12 @@ variable "web_allowed_cidr" {
   default     = "0.0.0.0/0"
 }
 
+variable "valkey_enabled" {
+  type        = bool
+  description = "Whether to create the Valkey serverless cache used by the crawler dedup store"
+  default     = true
+}
+
 variable "benchmark_enabled" {
   type        = bool
   description = "Whether to create the isolated benchmark mock server infrastructure"

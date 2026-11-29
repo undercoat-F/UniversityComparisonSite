@@ -1,12 +1,15 @@
-resource"aws_elasticache_serverless_cache" "valkey" {
-  name             = "universitycomparisoncache" # AWSコンソールで付けたキャッシュ名
-  engine           = "valkey"                   # エンジン名 (valkey または redis)
-  
-  # 必要に応じてセキュリティグループIDなどを指定
-   security_group_ids = [aws_security_group.valkey_sg.id]
+# クロールの重複除外（DedupStore）に使う Valkey。ElastiCache Serverless は一時停止できないため、
+# クロールしない間は valkey_enabled = false で削除する（作り直すとエンドポイントが変わるので .env の REDIS_URL も更新する）
+resource "aws_elasticache_serverless_cache" "valkey" {
+  count  = var.valkey_enabled ? 1 : 0
+  name   = "universitycomparisoncache" # AWSコンソールで付けたキャッシュ名
+  engine = "valkey"                    # エンジン名 (valkey または redis)
+
+  security_group_ids = [aws_security_group.valkey_sg[0].id]
 }
 
 resource "aws_security_group" "valkey_sg" {
+  count       = var.valkey_enabled ? 1 : 0
   name        = "university-comparison-valkey-sg"
   description = "Security group for Valkey serverless cache"
   vpc_id      = var.vpc_id
@@ -33,9 +36,13 @@ resource "aws_security_group" "valkey_sg" {
   }
 }
 
-# --- 2. 手動リソースとコードを結びつける import ブロック ---
-import {
-  to = aws_elasticache_serverless_cache.valkey
-  id = "universitycomparisoncache" # AWSコンソール上のキャッシュ名(またはARN)
+# count を付けたので、state の中の住所を [0] に移す（作り直さない）
+moved {
+  from = aws_elasticache_serverless_cache.valkey
+  to   = aws_elasticache_serverless_cache.valkey[0]
 }
 
+moved {
+  from = aws_security_group.valkey_sg
+  to   = aws_security_group.valkey_sg[0]
+}
