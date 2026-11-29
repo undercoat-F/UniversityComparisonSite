@@ -439,7 +439,7 @@ def _insert_programs_rows(conn, rows, university_id_map):
                 quality_flag
             ) AS (VALUES %s),
             upsert AS (
-                INSERT INTO {DEGREE_PROGRAMS_TABLE}
+                INSERT INTO {DEGREE_PROGRAMS_TABLE} AS dp
                 (university_id, program_name, course_type, is_online, source_url, last_seen, quality_flag)
                 SELECT
                     src.university_id,
@@ -453,7 +453,13 @@ def _insert_programs_rows(conn, rows, university_id_map):
                 ON CONFLICT (university_id, source_url, program_name, course_type, is_online)
                 DO UPDATE SET
                     last_seen = EXCLUDED.last_seen,
-                    quality_flag = EXCLUDED.quality_flag
+                    quality_flag = EXCLUDED.quality_flag,
+                    -- 抽出の不具合で論理削除した行（db/cleanup/20261102_exclude_extraction_bug.sql）は、
+                    -- 直した抽出でもう一度見つかったら戻す
+                    excluded_reason = CASE
+                        WHEN dp.excluded_reason = 'extraction_bug_20261101' THEN NULL
+                        ELSE dp.excluded_reason
+                    END
                 RETURNING id, university_id, source_url, program_name, course_type, is_online
             )
             SELECT src.csv_id, upsert.id

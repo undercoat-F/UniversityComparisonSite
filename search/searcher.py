@@ -67,8 +67,9 @@ TUITION_PATTERNS_TABLE = get_table_ref("TUITION_PATTERNS_TABLE")
 PROGRAM_TUITION_MAP_TABLE = get_table_ref("PROGRAM_TUITION_MAP_TABLE")
 
 # 学位プログラムではないと判定した行（excluded_reason に理由あり）は返さない。
-# needs_review は確認待ちの印で、本物のプログラムも含むため表示する（db/cleanup/20261101_classify_programs.sql）
-VISIBLE_PROGRAM_CONDITION = "(dp.excluded_reason IS NULL OR dp.excluded_reason = 'needs_review')"
+# needs_review（学位名を含まない確認待ちの行）も、大半がノイズなので返さない
+# （docs/troubleshooting/2026-11_data_enrichment_issues.md の #21）
+VISIBLE_PROGRAM_CONDITION = "dp.excluded_reason IS NULL"
 
 app = FastAPI(title="学位検索API", version="1.0.0")
 

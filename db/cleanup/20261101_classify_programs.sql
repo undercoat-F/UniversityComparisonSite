@@ -1,9 +1,9 @@
 -- 学位プログラムではない行に除外の理由を付ける（論理削除）。2026-11-01
 -- 判定の優先順: not_university > not_program > listing_page > short_course > needs_review
--- needs_review は確認待ちの印で、検索結果からは除外しない（抽出プログラム改善の材料）
+-- needs_review は確認待ちの印（抽出プログラム改善の材料）。2026-11-03 から検索結果にも出さない（troubleshooting の #21）
 -- バックアップ: backup_20261101.degree_programs
 
--- NULL は通常の行。値があれば理由を表す（needs_review 以外は検索結果に出さない）
+-- NULL は通常の行。値があれば理由を表し、検索結果に出さない
 ALTER TABLE public.degree_programs ADD COLUMN IF NOT EXISTS excluded_reason VARCHAR(50);
 
 WITH rules AS (
@@ -29,4 +29,6 @@ UPDATE public.degree_programs p
 SET excluded_reason = r.reason
 FROM rules r
 WHERE r.id = p.id
-  AND r.reason IS NOT NULL;
+  AND r.reason IS NOT NULL
+  -- 別の理由で除外済みの行（extraction_bug_20261101 など）は変えない
+  AND (p.excluded_reason IS NULL OR p.excluded_reason = 'needs_review');
