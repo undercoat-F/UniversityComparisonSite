@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+import collections
 import json
 import os
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ except Exception:  # pragma: no cover
 
 from dataclass.dataclass import SeedTransformInput
 from db.schema_config import get_observer_schema, get_public_schema, get_table_ref, set_search_path
+from observer.seed_filter import judge_root, names_by_host
 from observer.seed_transformer import to_adder_targets_batch
 
 SEED_URLS_TABLE = get_table_ref("SEED_URLS_TABLE")
@@ -106,6 +108,19 @@ def _json_to_list(value: object) -> list[str]:
     return []
 
 
+def _json_to_dicts(value: object) -> list[dict]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip() else []
+        except json.JSONDecodeError:
+            return []
+    if isinstance(value, list):
+        return [v for v in value if isinstance(v, dict)]
+    return []
+
+
 def _root_url(url: str) -> str:
     parsed = urlparse((url or "").strip())
     if not parsed.netloc:
@@ -157,6 +172,7 @@ def _stage_rows_to_targets(
     seen_roots: set[str] = set()
     scanned = 0
     accepted = 0
+    rejected: collections.Counter[str] = collections.Counter()
 
     for row in rows:
         (
@@ -167,7 +183,10 @@ def _stage_rows_to_targets(
             recommended_depth,
             hit_count,
             error_count,
-        ) = row
+        ) = row[:7]
+        # 8列目は検索結果（hits）。候補がどの大学名の検索で見つかったかを、大学名とドメインの照合に使う
+        hits = _json_to_dicts(row[7]) if len(row) > 7 else []
+        hit_names = names_by_host(hits)
         scanned += 1
 
         if not bool(course_list_found):
@@ -185,6 +204,13 @@ def _stage_rows_to_targets(
             domain = urlparse(root).netloc.lower()
             if _is_blocked_seed_domain(domain):
                 continue
+            # 一覧ページの判定を通っても、候補には大学と関係のないサイトが混ざるため1件ずつ判定する
+            is_university, reason = judge_root(
+                root, source_url=str(source_url), names=hit_names.get(domain.removeprefix("www."), ())
+            )
+            if not is_university:
+                rejected[reason] += 1
+                continue
             if root in seen_roots:
                 continue
             seen_roots.add(root)
@@ -194,6 +220,8 @@ def _stage_rows_to_targets(
         if row_added:
             accepted += 1
 
+    if rejected:
+        print(f"[SEED_PROMOTION] rejected_roots={dict(rejected)}", flush=True)
     return targets, scanned, accepted
 
 
@@ -256,7 +284,8 @@ def promote_high_quality_targets_from_stage(
                     course_list_found,
                     recommended_depth,
                     hit_count,
-                    error_count
+                    error_count,
+                    hits
                 FROM {SEED_OBSERVE_RESULTS_TABLE}
                 WHERE (%s::bigint IS NULL OR run_id = %s)
                   AND (%s::bigint IS NULL OR external_run_id = %s)

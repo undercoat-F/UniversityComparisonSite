@@ -308,6 +308,14 @@ def _search_with_provider_fallback(
         except Exception as exc:  # noqa: BLE001
             primary_error = exc
 
+    # Playwright（Google）への切り替え（下のコメントアウト部分）を止めているため、Brave が失敗・無効のときは
+    # 結果0件として記録して次へ進む（利用上限の超過 402 などで観測全体が止まらないようにする）
+    if primary_error is not None:
+        errors.append(f"query={query}: brave_failed={_format_provider_error(primary_error)} all_search_providers_failed")
+    else:
+        errors.append(f"query={query}: brave_disabled all_search_providers_failed")
+    return [], None, True
+
     #if not secondary.enabled:
     #    if primary_error is not None:
     #        errors.append(

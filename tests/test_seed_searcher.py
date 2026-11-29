@@ -54,6 +54,14 @@ async def _passthrough_probe_hits(hits, errors):
 
 
 class TestSeedSearcher(unittest.TestCase):
+    def setUp(self):
+        # 検索回数の設定は .env で変えることがあるため、テストでは既定値（大学ごとに3件）で動かす
+        env = patch.dict("os.environ")
+        env.start()
+        self.addCleanup(env.stop)
+        for key in ("SEARCH_DISCOVERY_QUERY_LIMIT", "SEARCH_DISCOVERY_PER_UNIVERSITY_LIMIT"):
+            os.environ.pop(key, None)
+
     def test_discovery_queries_allow_more_than_six_by_default(self):
         req = seed_searcher.SearchRequest(
             source_url="https://example.org",
@@ -91,6 +99,24 @@ class TestSeedSearcher(unittest.TestCase):
         self.assertIn("B University official", queries)
         self.assertIn("C University official", queries)
         self.assertIn("A University official site", queries)
+
+    def test_brave_failure_is_recorded_and_returns_no_rows(self):
+        # 利用上限の超過（402）などで Brave が失敗しても、観測全体を止めずに0件として扱う
+        class _FailingBrave:
+            enabled = True
+            api_type = "brave"
+
+            def search(self, query, num_results=10):
+                raise RuntimeError("Usage limit exceeded")
+
+        errors: list[str] = []
+        rows, provider, fallback_used = seed_searcher._search_with_provider_fallback(
+            query="X University official", num_results=8, primary=_FailingBrave(), errors=errors
+        )
+        self.assertEqual(rows, [])
+        self.assertIsNone(provider)
+        self.assertTrue(fallback_used)
+        self.assertIn("brave_failed=RuntimeError(Usage limit exceeded)", errors[0])
 
     def test_japanese_names_use_koushiki_first(self):
         req = types.SimpleNamespace(university_names=["東京大学", "University of Otago"], source_domain="")

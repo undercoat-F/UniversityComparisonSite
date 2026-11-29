@@ -14,6 +14,9 @@ try:
 except Exception:  # pragma: no cover
     Json = None
 
+# 接続が切れたときに出るエラー。これだけはつなぎ直してやり直す（ObserveLogStore._run）
+_CONNECTION_ERRORS = (psycopg2.OperationalError, psycopg2.InterfaceError) if psycopg2 is not None else ()
+
 from dataclass.dataclass import SeedTransformInput
 from db.schema_config import get_table_ref, render_sql_template
 from observer.observe_supervisor import ObserveStackItem
@@ -76,8 +79,9 @@ class ObserveLogStore:
         return cls(pg_dsn=pg_dsn, schema_path=schema_path)
 
     def _connect(self):
-        if self._conn is not None:
+        if self._conn is not None and not self._conn.closed:
             return self._conn
+        self._conn = None
         if not self.pg_dsn:
             raise ValueError("pg_dsn is required")
         if psycopg2 is None:
@@ -86,24 +90,57 @@ class ObserveLogStore:
         self._conn.autocommit = False
         return self._conn
 
+    def _discard_connection(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._conn = None
+
+    def _run(self, work):
+        """work(cur) を1つのトランザクションで実行してコミットし、戻り値を返す。
+
+        観測は1件の検索に時間がかかるため、書き込みの間隔が Neon のアイドル停止（5分）を超えて
+        接続が切れることがある。接続のエラーのときだけ、接続を作り直して1回やり直す。
+        """
+        for attempt in range(2):
+            try:
+                conn = self._connect()
+                cur = conn.cursor()
+            except _CONNECTION_ERRORS:
+                self._discard_connection()
+                if attempt:
+                    raise
+                continue
+            try:
+                result = work(cur)
+                conn.commit()
+                return result
+            except _CONNECTION_ERRORS:
+                self._discard_connection()
+                if attempt:
+                    raise
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                try:
+                    cur.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
     def init_db(self) -> None:
         with open(self.schema_path, "r", encoding="utf-8") as f:
             schema_sql = render_sql_template(f.read())
-        conn = self._connect()
-        cur = conn.cursor()
-        try:
+
+        def _work(cur):
             cur.execute(schema_sql)
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            cur.close()
+
+        self._run(_work)
 
     def create_run(self, record: ObserveRunLogRecord) -> int:
-        conn = self._connect()
-        cur = conn.cursor()
-        try:
+        def _work(cur):
             cur.execute(
                 f"""
                 INSERT INTO {SEED_OBSERVE_RUNS_TABLE} (
@@ -135,18 +172,12 @@ class ObserveLogStore:
                 ),
             )
             run_id = int(cur.fetchone()[0])
-            conn.commit()
             return run_id
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            cur.close()
+
+        return self._run(_work)
 
     def finish_run(self, run_id: int, record: ObserveRunLogRecord) -> None:
-        conn = self._connect()
-        cur = conn.cursor()
-        try:
+        def _work(cur):
             cur.execute(
                 f"""
                 UPDATE {SEED_OBSERVE_RUNS_TABLE}
@@ -177,12 +208,8 @@ class ObserveLogStore:
                     int(run_id),
                 ),
             )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            cur.close()
+
+        self._run(_work)
 
     def insert_result(
         self,
@@ -194,8 +221,6 @@ class ObserveLogStore:
         result: SeedTransformInput,
         request_log_count: int,
     ) -> None:
-        conn = self._connect()
-        cur = conn.cursor()
         page_analysis = item.page_analysis
         page_flags = {
             "table_list": bool(page_analysis.table_list),
@@ -203,7 +228,7 @@ class ObserveLogStore:
             "profile": bool(page_analysis.profile),
             "text": bool(page_analysis.text),
         }
-        try:
+        def _work(cur):
             cur.execute(
                 f"""
                 INSERT INTO {SEED_OBSERVE_RESULTS_TABLE} (
@@ -277,12 +302,8 @@ class ObserveLogStore:
                     _json_value(list(result.search_queries)),
                 ),
             )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            cur.close()
+
+        self._run(_work)
 
     def close(self) -> None:
         if self._conn is not None:
