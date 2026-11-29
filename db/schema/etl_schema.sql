@@ -154,3 +154,10 @@ CREATE TABLE IF NOT EXISTS ${CRAWL_DOMAIN_CLASS_COUNTS_TABLE} (
 
 CREATE INDEX IF NOT EXISTS idx_crawl_domain_class_counts_run_domain
   ON ${CRAWL_DOMAIN_CLASS_COUNTS_TABLE}(run_id, domain);
+
+-----
+--CREATE SCHEMA backup_20261101;
+--CREATE TABLE backup_20261101.universities        AS TABLE public.universities;
+--CREATE TABLE backup_20261101.degree_programs     AS TABLE public.degree_programs;
+--CREATE TABLE backup_20261101.tuition_patterns    AS TABLE public.tuition_patterns;
+--CREATE TABLE backup_20261101.program_tuition_map AS TABLE public.program_tuition_map;
