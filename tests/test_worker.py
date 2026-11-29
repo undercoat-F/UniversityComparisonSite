@@ -49,6 +49,37 @@ class TestProcessMessage(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs["domain"], "example.edu")
         task_queue.delete_task.assert_called_once_with("handle-1")
 
+    async def test_delete_failure_does_not_raise(self):
+        # 受信ハンドルの期限切れで削除に失敗しても、consumer（Worker）を止めない
+        task_queue = MagicMock()
+        task_queue.delete_task.side_effect = RuntimeError("The receipt handle has expired.")
+        message = {
+            "receipt_handle": "expired",
+            "run_id": 123,
+            "url": "https://example.edu/a",
+            "depth": 0,
+            "domain": "example.edu",
+            "discovered_from": "",
+        }
+
+        with patch("crawler.distributed.worker.ensure_robots", new=AsyncMock()), patch(
+            "crawler.distributed.worker.run_url_task",
+            new=AsyncMock(return_value=CrawlAttempt(url=message["url"], ok=True)),
+        ):
+            await _process_message(
+                message,
+                task_queue=task_queue,
+                site_cache=DomainSiteCache(),
+                dedup_store=None,
+                queue_logger=None,
+                worker_id="test-worker",
+                active_run_ids=set(),
+                session=MagicMock(),
+                max_depth=5,
+            )
+
+        task_queue.delete_task.assert_called_once_with("expired")
+
     async def test_failure_does_not_delete_message(self):
         task_queue = MagicMock()
         site_cache = DomainSiteCache()

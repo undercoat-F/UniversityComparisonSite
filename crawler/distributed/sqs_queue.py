@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 
@@ -9,6 +10,14 @@ except ImportError:  # pragma: no cover - boto3 is optional until wired in
     boto3 = None
 
 MAX_VISIBILITY_TIMEOUT_SECONDS = 43200  # SQSの可視性タイムアウトは最大12時間
+
+
+def deduplication_id(*, domain: str, url: str, depth: int) -> str:
+    """FIFO キューの重複排除 ID。SQS の上限（128文字）を超えないよう、ドメイン・URL・深さの SHA-256 にする。
+
+    本物の大学サイトの URL は 128 文字を超えることがあり、そのまま使うと SendMessage が InvalidParameterValue で失敗する。
+    """
+    return hashlib.sha256(f"{domain}:{url}:{depth}".encode("utf-8")).hexdigest()
 
 
 class TaskQueue:
@@ -50,7 +59,7 @@ class TaskQueue:
             QueueUrl=self.queue_url,
             MessageBody=body,
             MessageGroupId=domain,
-            MessageDeduplicationId=f"{domain}:{url}:{depth}",
+            MessageDeduplicationId=deduplication_id(domain=domain, url=url, depth=depth),
         )
         return response["MessageId"]
 

@@ -175,7 +175,16 @@ async def _process_message(
                 print(f"[WORKER][WARN] worker run update failed: {type(log_exc).__name__}: {log_exc}", flush=True)
         return
 
-    task_queue.delete_task(message["receipt_handle"])
+    try:
+        task_queue.delete_task(message["receipt_handle"])
+    except Exception as exc:  # noqa: BLE001
+        # 処理が可視性タイムアウトより長引くと受信ハンドルが期限切れになり、削除に失敗する
+        # （InvalidParameterValue: The receipt handle has expired）。メッセージは別の Worker が
+        # もう一度処理するだけなので、Worker を止めずに警告だけ出す
+        print(
+            f"[WORKER][WARN] could not delete message domain={domain} url={url}: {type(exc).__name__}: {exc}",
+            flush=True,
+        )
     if queue_logger is not None:
         try:
             queue_logger.update_worker_run(

@@ -33,6 +33,7 @@ URLTask
 """
 import re
 import asyncio
+import functools
 import os
 import time
 from collections import Counter
@@ -180,6 +181,31 @@ def is_url_in_scope(full_url, target_url):
 
     return candidate_path == scope_path or candidate_path.startswith(scope_path + "/")
 
+NON_PROGRAM_PATH_SEGMENTS = {
+    "people", "staff", "profile", "profiles", "person", "directory",
+    "news", "event", "events", "stories", "blog", "publication", "publications",
+}
+
+# サイト共通のメニュー・フッター。どのページにも Undergraduate / Postgraduate などが並ぶので本文から除く
+_SITE_CHROME_SELECTOR = "nav, footer, [role=navigation], [role=contentinfo], script, style, noscript"
+
+
+def page_text_for_extraction(soup) -> str:
+    """学位の判定に使う本文を、1要素1行で返す。soup からメニュー・ヘッダー・フッターを取り除く。
+
+    extract_info は1行ずつ学位の言葉と数字を探す。separator=" " で取り出すとページ全体が1行になり、
+    メニューの「Postgraduate」とページのどこかの数字だけで、人のページや FAQ まで学位の行とみなしていた。
+    header はページの見出し（h1）を含むことがあるので、h1 を含まないものだけ除く。
+    """
+    for tag in soup.select(_SITE_CHROME_SELECTOR):
+        if not tag.decomposed:
+            tag.decompose()
+    for tag in soup.select("header, [role=banner]"):
+        if not tag.decomposed and tag.find("h1") is None:
+            tag.decompose()
+    return soup.get_text(separator="\n", strip=True)
+
+
 def should_exclude_course_page(url, title):
     text = f"{title} {urlparse(url).path}".lower()
     parsed = urlparse(url)
@@ -217,6 +243,9 @@ def should_exclude_course_page(url, title):
     ]
 
     if "page=" in query:
+        return True
+    # 人・ニュース・研究成果のページ。メニューなどに学位の言葉が出るが、プログラムのページではない
+    if NON_PROGRAM_PATH_SEGMENTS & set(path.split("/")) or "/research/hub/" in f"{path}/":
         return True
     # 一覧ページを URL 規則で判定
     list_like_paths = {
@@ -341,6 +370,14 @@ def guess_country_from_url(url):
         return "US"
     if host.endswith(".ac.jp") or host.endswith(".go.jp") or host.endswith(".jp"):
         return "JP"
+    if host.endswith(".ca"):
+        return "CA"
+    if host.endswith(".au"):
+        return "AU"
+    if host.endswith(".nz"):
+        return "NZ"
+    if host.endswith(".ie"):
+        return "IE"
     return "unknown"
 
 def canonicalize_url(url):
@@ -468,6 +505,17 @@ def collect_tag_class_counts(soup) -> list[dict[str, Any]]:
     ]
 
 
+@functools.lru_cache(maxsize=64)
+def _course_type_hits(text_lower: str) -> dict[str, int]:
+    """カテゴリごとのキーワードの出現数。
+
+    detect_course_type は学位の行ごとに呼ばれるが、ページ全体の本文と見出しは同じページの間は変わらない。
+    本文を1要素1行にしてから学位の行が1ページで数百になることがあり（1回0.2秒 × 数百回）、結果を使い回す。
+    """
+    return {course_type: sum(_keyword_hits(text_lower, word) for word in words)
+            for course_type, words in COURSE_TYPE_KEYWORDS.items()}
+
+
 def detect_course_type(primary_text, secondary_text="", heading_text="", tag_hits=None):
     """重み付きスコア方式: 見出しタグ(heading)を最優先(5倍)、近傍文脈(primary)を優先(3倍)、ページ全体(secondary)を補助利用(1倍)。"""
     primary_lower = primary_text.lower()
@@ -486,10 +534,10 @@ def detect_course_type(primary_text, secondary_text="", heading_text="", tag_hit
         if course_type in tag_weighted_scores:
             tag_weighted_scores[course_type] += int(item.get("weighted_score", 0) or 0)
 
-    for course_type, words in COURSE_TYPE_KEYWORDS.items():
-        heading_score = sum(_keyword_hits(heading_lower, word) for word in words) if heading_lower else 0
-        primary_score = sum(_keyword_hits(primary_lower, word) for word in words)
-        secondary_score = sum(_keyword_hits(secondary_lower, word) for word in words) if secondary_lower else 0
+    for course_type in COURSE_TYPE_KEYWORDS:
+        heading_score = _course_type_hits(heading_lower)[course_type] if heading_lower else 0
+        primary_score = _course_type_hits(primary_lower)[course_type]
+        secondary_score = _course_type_hits(secondary_lower)[course_type] if secondary_lower else 0
         tag_weighted_score = tag_weighted_scores.get(course_type, 0)
         heading_scores[course_type] = heading_score
         primary_scores[course_type] = primary_score
@@ -634,6 +682,14 @@ def detect_range_values(line):
         return None, None
     return min(values), max(values)
 
+# タイトルにあればプログラムのページとみなす学位名。Undergraduate / Postgraduate は一覧や案内のページの
+# タイトルにも使われるので入れない
+TITLE_DEGREE_PATTERN = re.compile(
+    r"(?i)\b(bachelor|masters|master('?s)? (of|degree)|doctor(ate)? of|phd|dphil|msc|bsc|ba|ma|beng|meng|mba|llb|llm|mres|mphil"
+    r"|pgdip|pgcert|pgce|hons|honours)\b|学士|修士|博士"
+)
+
+
 def extract_info(self, text, title="", heading_text="", tag_hits=None):
     degree_keywords = ["bachelor", "master", "phd", "doctorate", "undergraduate", "graduate", "degree", "学士", "修士", "博士", "学位"]
     fee_keywords = [
@@ -651,6 +707,9 @@ def extract_info(self, text, title="", heading_text="", tag_hits=None):
     price_pattern = re.compile(r'(USD|EUR|GBP|JPY|AUD|CAD|\$|£|€|¥|円)?\s?([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{4,})')
     #
     lines = [line.strip() for line in text.splitlines() if line.strip()]
+    # タイトルに学位名があるページ（例: "Bachelor of Music (Honours) ..."）はプログラムのページとみなし、
+    # 数字のない学位の行も残す。学費は学位名の行と離れた行に書かれることが多い
+    title_has_degree = TITLE_DEGREE_PATTERN.search(title or "") is not None
     degrees = []
 
     for idx, line in enumerate(lines):
@@ -684,8 +743,8 @@ def extract_info(self, text, title="", heading_text="", tag_hits=None):
             self.extraction_drop_stats["dropped_fee_context"] += 1
             continue
 
-        # 数字すらない学位行はノイズが多いため除外
-        if price is None and not re.search(r"[0-9]", line):
+        # 数字すらない学位行はノイズが多いため除外（タイトルに学位名があるページは除かない）
+        if price is None and not title_has_degree and not re.search(r"[0-9]", line):
             self.extraction_drop_stats["dropped_non_numeric"] += 1
             continue
 
@@ -1173,7 +1232,7 @@ async def run_url_task(site: SiteState, task: URLTask, session: httpx.AsyncClien
 
         links = extract_same_domain_links(html_text, task.url, site.domain)
         soup = BeautifulSoup(html_text, "html.parser")
-        page_text = soup.get_text(separator=" ", strip=True)
+        page_text = page_text_for_extraction(soup)
 
         extracted_records = []
         if check_keywords_in_text(page_text.lower(), [k.lower() for k in keywords]):
